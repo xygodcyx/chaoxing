@@ -1,14 +1,20 @@
-import * as p from '@clack/prompts';
+import * as p from '@clack/prompts'
 
-import { registerCommand } from './index';
-import type { CommandLogin } from '../types/index';
-import { enterLoginPage } from '../steps/step-0-enter-login-page';
-import { DataManager } from '../runtime/DataManager';
-import { CacheManager } from '../runtime/CacheManager';
-import { CACHE_KEY_ENUM } from '../enum';
-import { LoggerManager } from '../runtime/LoggerManager';
-import { ConfigManager } from '../runtime/ConfigManager';
-import { getStorageDirName, safeCallFunc } from '../utils';
+import { registerCommand } from './index'
+import type { CommandLogin } from '../types/index'
+import { enterLoginPage } from '../steps/step-0-enter-login-page'
+import { DataManager } from '../runtime/DataManager'
+import { CacheManager } from '../runtime/CacheManager'
+import { CACHE_KEY_ENUM } from '../enum'
+import { LoggerManager } from '../runtime/LoggerManager'
+import { ConfigManager } from '../runtime/ConfigManager'
+import { safeCallFunc } from '../utils'
+import { listPlatformNames, resolvePlatform } from '../platforms'
+import {
+  pickAccount,
+  readAccountRecord,
+  resolveAccountTarget,
+} from '../runtime/AccountManager'
 
 export function registerLoginCommand() {
   registerCommand<CommandLogin>(
@@ -19,13 +25,25 @@ export function registerLoginCommand() {
         short: 'p',
         long: 'phone',
         type: 'string',
-        description: '手机号',
+        description: '手机号, 也可以直接给 chaoxing ls 里的 hash',
+      },
+      {
+        short: 'i',
+        long: 'index',
+        type: 'string',
+        description: '按 chaoxing ls 里的序号选账号, 1 是最近登录的那个',
       },
       {
         short: 'w',
         long: 'password',
         type: 'string',
         description: '密码',
+      },
+      {
+        short: 'l',
+        long: 'platform',
+        type: 'string',
+        description: `登录平台, 可选 ${listPlatformNames()}, 默认 chaoxing`,
       },
       {
         short: 'v',
@@ -35,7 +53,7 @@ export function registerLoginCommand() {
       {
         short: 'q',
         long: 'qrcode',
-        description: '使用超星APP扫码登录',
+        description: '使用APP扫码登录',
       },
       {
         short: 's',
@@ -46,66 +64,75 @@ export function registerLoginCommand() {
       },
     ],
     async str => {
-      let phone = str.phone ?? process.env.PHONE;
-      let password = str.password ?? process.env.PASSWORD;
-      const show = str.show;
+      let target = await pickAccount(
+        str.index,
+        str.phone ?? process.env.PHONE,
+      )
+      if (str.index && !target) return
 
-      ConfigManager.Instance.launchOption.headless = !show;
-      ConfigManager.Instance.launchOption.isLoginWithQrCode =
-        str.qrcode;
-      ConfigManager.Instance.launchOption.isLoginWithVerification =
-        str.verification;
-
-      if (!phone) {
-        phone = (await p.password({
+      if (!target) {
+        const phone = (await p.password({
           message: '请输入手机号',
-          // 如果想完全隐藏输入内容（像密码一样）：
-          // type: 'password'
           validate(value) {
-            if (!value || value.length !== 11)
-              return '手机号格式不正确';
+            if (!value || value.length !== 11) return '手机号格式不正确'
           },
-        })) as string;
+        })) as string
         if (!phone) {
-          LoggerManager.Instance.error('请提供手机号');
-          return;
+          LoggerManager.Instance.error('请提供手机号')
+          return
         }
+        target = await resolveAccountTarget(phone)
       }
 
+      // 没显式指定平台时, 用这个账号上次登录的平台, 再不行才默认超星
+      let platform
+      try {
+        platform = resolvePlatform(
+          str.platform
+          ?? process.env.PLATFORM
+          ?? (await readAccountRecord(target.hash))?.platform,
+        )
+      }
+      catch (error: any) {
+        LoggerManager.Instance.error(error.message)
+        return
+      }
+
+      DataManager.Instance.platform = platform.id
+      ConfigManager.Instance.launchOption.headless = !str.show
+      ConfigManager.Instance.launchOption.isLoginWithQrCode = str.qrcode
+      ConfigManager.Instance.launchOption.isLoginWithVerification =
+        str.verification
+
+      let password = str.password ?? process.env.PASSWORD ?? ''
       if (!str.qrcode && !str.verification && !password) {
         password = (await p.password({
           message: '请输入密码',
-          // 如果想完全隐藏输入内容（像密码一样）：
           validate(value) {
-            if (!value) return '密码不能为空';
+            if (!value) return '密码不能为空'
           },
-        })) as string;
+        })) as string
         if (!password) {
-          LoggerManager.Instance.error('请提供密码');
-          return;
+          LoggerManager.Instance.error('请提供密码')
+          return
         }
       }
-      DataManager.Instance.password =
-        str.password || password;
+      DataManager.Instance.password = password
 
-      DataManager.Instance.userStatus.info.phone =
-        getStorageDirName(phone);
+      DataManager.Instance.userStatus.info.phone = target.hash
 
-      await CacheManager.Instance.reLinkCacheDirPath(
-        getStorageDirName(phone),
-      );
+      await CacheManager.Instance.reLinkCacheDirPath(target.hash)
 
       await CacheManager.Instance.save(
         `${CACHE_KEY_ENUM.USER_STATUS}`,
         DataManager.Instance.userStatus,
-      );
-
+      )
       await safeCallFunc(
-        async () => await enterLoginPage(phone),
+        async () => await enterLoginPage(target!, platform.id),
         {
           message: '执行 登录任务 时失败',
         },
-      );
+      )
     },
-  );
+  )
 }

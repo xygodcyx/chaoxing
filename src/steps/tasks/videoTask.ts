@@ -33,6 +33,15 @@ export async function execVideoTask(
 
   const frameCount = await page.locator('iframe').count()
 
+  // 没有 iframe 时 frameLocator 会一直等到超时(30s), 与其干等不如直接跳过
+  if (frameCount === 0) {
+    LoggerManager.Instance.warn(
+      `${task.title} 页面里没有 iframe, 当前实现只支持 iframe 播放器, 跳过该任务`,
+    )
+    EventManager.Instance.emit(EVENTS_ENUM.TASK_DONE, task)
+    return
+  }
+
   const readerCount = await frameLoc
     .locator('#reader')
     .count()

@@ -16,8 +16,12 @@ import { ConfigManager } from '../runtime/ConfigManager'
 import { DataManager } from '../runtime/DataManager'
 import { LoggerManager } from '../runtime/LoggerManager'
 
-import { getStorageDirName, maskPhone } from '../utils'
 import { registerCommand } from './index'
+import { resolvePlatform } from '../platforms'
+import {
+  pickAccount,
+  resolveAccountTarget,
+} from '../runtime/AccountManager'
 
 export async function initUserStatus(
   commandUser: CommandUserInfo = {
@@ -30,6 +34,15 @@ export async function initUserStatus(
   }
 
   await CacheManager.Instance.init(commandUser.phone)
+
+  // 平台只认显式传入的参数: 缓存里的平台是上一次登录留下的,
+  // 拿它推断「这次要刷哪个平台」会把超星账号带偏到别的平台上去
+  const platform = resolvePlatform(
+    commandUser.platform
+    || process.env.PLATFORM
+    || 'chaoxing',
+  )
+  DataManager.Instance.platform = platform.id
 
   const cacheUser = CacheManager.Instance.load<UserStatus>(
     `${CACHE_KEY_ENUM.USER_STATUS}`,
@@ -76,7 +89,19 @@ export function registerRunCommand() {
         short: 'p',
         long: 'phone',
         type: 'string',
-        description: '手机号',
+        description: '手机号, 也可以直接给 chaoxing ls 里的 hash',
+      },
+      {
+        short: 'i',
+        long: 'index',
+        type: 'string',
+        description: '按 chaoxing ls 里的序号选账号, 1 是最近登录的那个',
+      },
+      {
+        short: 'l',
+        long: 'platform',
+        type: 'string',
+        description: '平台, chaoxing(默认) / zhihuishu',
       },
       {
         short: 'c',
@@ -91,10 +116,10 @@ export function registerRunCommand() {
         description: '要刷的章节, 留空从第一个开始刷',
       },
       {
-        short: 'i',
-        long: 'courseBtnIndex',
+        short: '',
+        long: 'btnIndex',
         type: 'string',
-        description: '课程章节按钮在nav栏里的位置，从1开始，帮助工具进入正确的章节页面提取任务信息，默认为2',
+        description: '课程章节按钮在nav栏里的位置(原 -i), 从1开始, 默认为2',
       },
       {
         short: 's',
@@ -114,20 +139,23 @@ export function registerRunCommand() {
       },
     ],
     async (str) => {
-      let phone = str.phone ?? process.env.PHONE
-      phone = phone || process.env.PHONE
       DataManager.Instance.onlyVideoMode = str.onlyVideo
-      DataManager.Instance.courseIndex = str.courseBtnIndex
-        ? parseInt(str.courseBtnIndex)
+      const btnIndex = str.btnIndex ?? process.env.COURSE_BTN_INDEX
+      DataManager.Instance.courseIndex = btnIndex
+        ? parseInt(btnIndex)
         : 2
-      if (!phone) {
-        phone = (await p.password({
-          message: '请输入手机号',
-          // 如果想完全隐藏输入内容（像密码一样）：
-          // type: 'password'
+
+      let target = await pickAccount(
+        str.index,
+        str.phone ?? process.env.PHONE,
+      )
+      if (str.index && !target) return
+
+      if (!target) {
+        const phone = (await p.password({
+          message: '请输入手机号 (或 chaoxing ls 里的 hash)',
           validate(value) {
-            if (!value || value.length !== 11)
-              return '手机号格式不正确'
+            if (!value) return '不能为空'
           },
         })) as string
 
@@ -135,6 +163,7 @@ export function registerRunCommand() {
           LoggerManager.Instance.error('请提供手机号')
           return
         }
+        target = await resolveAccountTarget(phone)
       }
 
       try {
@@ -147,13 +176,21 @@ export function registerRunCommand() {
         ConfigManager.Instance.launchOption.forceStart = str.force
 
         await initUserStatus({
-          phone: getStorageDirName(phone),
+          phone: target.hash,
           course,
           task,
+          platform: str.platform,
         })
 
+        if (DataManager.Instance.platform !== 'chaoxing') {
+          LoggerManager.Instance.warn(
+            `目前只适配了 ${DataManager.Instance.platform} 的登录, 该平台的刷课流程还在适配中`,
+          )
+          return
+        }
+
         LoggerManager.Instance.success(
-          `${maskPhone(phone)} 用户初始化成功, 开始执行相应的任务`,
+          `${target.label} 用户初始化成功, 开始执行相应的任务`,
         )
 
         const action = new Action(

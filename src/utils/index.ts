@@ -92,6 +92,32 @@ export function getStorageDirName(phone: string): string {
   // 取前16位足够区分, 且路径不会太长
 }
 
+/**
+ * 会话状态文件路径。
+ * 超星沿用旧的 user.json, 其它平台各存一份, 避免换平台时互相覆盖
+ */
+export function getAuthStatePathByDir(
+  dirName: string,
+  platformId: string = 'chaoxing',
+) {
+  const fileName = platformId === 'chaoxing'
+    ? 'user.json'
+    : `${platformId}.json`
+  return path.resolve(
+    `${CHAOXING_DIR_URL}`,
+    dirName,
+    'auth',
+    fileName,
+  )
+}
+
+export function getAuthStatePath(
+  phone: string,
+  platformId: string = 'chaoxing',
+) {
+  return getAuthStatePathByDir(getStorageDirName(phone), platformId)
+}
+
 export function maskPhone(phone: string) {
   const str = String(phone)
   return str.replace(/(\d{3})\d{4}(\d{4})/, '$1****$2')
@@ -287,11 +313,9 @@ export async function getLoggedChromePage(phone: string) {
 
   DataManager.Instance.curBrowser = browser
 
-  const authPath = path.resolve(
-    `${CHAOXING_DIR_URL}`,
-    getStorageDirName(phone),
-    'auth',
-    'user.json',
+  const authPath = getAuthStatePath(
+    phone,
+    DataManager.Instance.platform,
   )
 
   const context = await browser.newContext({

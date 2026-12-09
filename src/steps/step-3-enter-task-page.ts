@@ -35,6 +35,40 @@ export async function enterTaskPage(
   const searchObj = new URLSearchParams(task.searchParams)
   let pageTitle = await page.title()
 
+  // 三类任务各自的执行入口, 统一带上 isTask:
+  // 真的执行不下去了 safeCallFunc 会补发 TASK_DONE, 不至于把整轮卡死
+  const runVideoTask = async () => {
+    await safeCallFunc(
+      async () =>
+        await execVideoTask(page, task, searchObj),
+      {
+        message: `执行 ${task.title} 时失败, 页面地址: ${page.url()}`,
+        isTask: true,
+        silent: true,
+      },
+    )
+  }
+
+  const runQuizTask = async () => {
+    await safeCallFunc(
+      async () => await execChapterTestTask(page, task),
+      {
+        message: `执行 ${task.title} 时失败, 页面地址: ${page.url()}`,
+        isTask: true,
+      },
+    )
+  }
+
+  const runReadTask = async () => {
+    await safeCallFunc(
+      async () => await execReadTask(page, task),
+      {
+        message: '执行 阅读任务 时失败',
+        isTask: true,
+      },
+    )
+  }
+
   /**
    * 首次进入第一个页面的几种情况
    * 1.学习目标, 直接跳过（一般是混在很多任务点中的第一个任务点, 所以要num + 1进到下一个任务点）
@@ -64,55 +98,20 @@ export async function enterTaskPage(
     task.title === '文档' ||
     pageTitle === '文档'
   ) {
-    await safeCallFunc(
-      async () => await execReadTask(page, task),
-      {
-        message: '执行 阅读任务 时失败',
-      },
-    )
+    await runReadTask()
     return
   }
 
   pageTitle = await page.title()
-
-  const runVideoTask = async () => {
-    await safeCallFunc(
-      async () =>
-        await execVideoTask(page, task, searchObj),
-      {
-        message: `执行 ${task.title} 时失败, 页面地址: ${page.url()}`,
-        isTask: true,
-        silent: true,
-      },
-    )
-  }
-
-  const runQuizTask = async () => {
-    await safeCallFunc(
-      async () => await execChapterTestTask(page, task),
-      {
-        message: `执行 ${task.title} 时失败, 页面地址: ${page.url()}`,
-      },
-    )
-  }
-
-  const runReadTask = async () => {
-    await safeCallFunc(
-      async () => await execReadTask(page, task),
-      {
-        message: '执行 阅读任务 时失败',
-      },
-    )
-  }
 
   // 如果第一个任务是学习目标页, 那么就会自动跳过从而进入到这里; 如果第一个就是视频页, 那也会进入到这里
   const isQuizTitle = /测验|作业|考试/.test(pageTitle)
     || /测验|作业|考试/.test(task.title)
 
   if (
-    pageTitle === '视频'
-    || pageTitle === '课程'
-    || pageTitle === ''
+    pageTitle === '视频' ||
+    pageTitle === '课程' ||
+    pageTitle === ''
   ) {
     await runVideoTask()
     return
@@ -180,7 +179,7 @@ async function detectTaskKindByDom(page: Page) {
   if (
     await anyFrameHas(
       page,
-      '.docReader, #docReader, iframe[src*="document"]',
+      '.docReader, #docReader, iframe[src*="document"], iframe[src*="/mooc-ans/course/"]',
     )
   ) {
     return 'read'

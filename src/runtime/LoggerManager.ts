@@ -41,15 +41,21 @@ export class LoggerManager extends Singleton {
     const { phone } = DataManager.Instance.userStatus.info;
     const logStr = `${date.toLocaleDateString()} - ${date.toLocaleTimeString()} [${level}] ${msg}\r\n`;
     this.consola[level](`${msg}`, ...params);
-    await appendStringToFile(
-      path.join(
-        CHAOXING_DIR_URL,
-        phone ? phone : '',
-        'logs',
-        'index.log',
-      ),
-      logStr,
-    );
+    // 日志写不进去(比如目录没权限)不该把整个程序带走
+    try {
+      await appendStringToFile(
+        path.join(
+          CHAOXING_DIR_URL,
+          phone ? phone : '',
+          'logs',
+          'index.log',
+        ),
+        logStr,
+      );
+    }
+    catch {
+      // 忽略: 控制台输出已经打过了
+    }
   }
   public async start(msg: string, ...params: unknown[]) {
     await this.record(msg, LOG_LEVEL_ENUM.START, ...params);

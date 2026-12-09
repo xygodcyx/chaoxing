@@ -26,6 +26,7 @@ export const CACHE_KEY_ENUM = {
   USER_STATUS: 'USER_STATUS',
   COURSES: 'COURSES',
   TASKS: 'TASKS',
+  PLATFORM: 'PLATFORM',
 } as const;
 
 export type CACHE_KEY =

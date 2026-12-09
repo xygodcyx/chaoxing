@@ -28,6 +28,7 @@ import { CacheManager } from '../runtime/CacheManager'
 import { ConfigManager } from '../runtime/ConfigManager'
 import { execChapterTestTask } from '../steps/tasks/chapterTestTask'
 import {
+  getAuthStatePathByDir,
   getElementIndexInArray,
   getStorageDirName,
   maskPhone,
@@ -70,11 +71,9 @@ export default class Action {
     const {
       info: { phone },
     } = this.user
-    const authPath = path.resolve(
-      `${CHAOXING_DIR_URL}`,
+    const authPath = getAuthStatePathByDir(
       phone,
-      'auth',
-      'user.json',
+      DataManager.Instance.platform,
     )
     if (!fs.existsSync(authPath)) {
       LoggerManager.Instance.error(

@@ -5,6 +5,7 @@ import type {
   TaskItem,
   UserStatus,
 } from '../types/index'
+import type { PlatformId } from '../platforms/types'
 
 export class DataManager extends Singleton {
   static get Instance(): DataManager {
@@ -27,6 +28,9 @@ export class DataManager extends Singleton {
   public password: string = ''
 
   public onlyVideoMode: boolean = false
+
+  /** 当前使用的平台, 登录时确定, 刷课时沿用 */
+  public platform: PlatformId = 'chaoxing'
 
   public courseIndex: number = 2
 
