@@ -1,8 +1,10 @@
-import type { Frame, Page } from 'playwright'
+import type { Frame, Locator, Page } from 'playwright'
 import type { TaskItem } from '../types/index'
 import { BASE_TASK_URL } from '../consts/index'
 import { LoggerManager } from '../runtime/LoggerManager'
 import {
+  CHAOXING_FALLBACK_ORIGIN,
+  getUrlOrigin,
   readHiddenValues,
   readUrlParams,
   toAbsoluteUrl,
@@ -18,27 +20,56 @@ const CONTEXT_KEYS = [
   'v',
   't',
   'ut',
+  'heardUt',
   'stuenc',
 ]
 
-/** 章节列表可能出现在这些 iframe 里, 按可信度排序 */
+/** 明确指向章节列表页面的地址特征 */
+const CHAPTER_URL_RE
+  = /studentcourse|studentchapter|\/mycourse\/chapter|\/course\/chapter|knowledge\/chapter/i
+
+/** 课程外壳页里非「章节」标签的地址特征(任务/活动、讨论、作业、考试、资料、错题集、统计、AI助教、知识图谱等) */
+const NON_CHAPTER_URL_RE
+  = /mobilelearn\.chaoxing\.com|groupweb\.chaoxing\.com|stat2-ans\.chaoxing\.com|stuActiveList|\/active\/|topicList|\/work\/|exam-list|exam-ans|coursedata|stu-datalist|wrongque|study-data|getStuAiWorkBench|\/ai\/|knowgraph|knowledgeMap|\/portal\/|\/notice|\/bbs\//i
+
+/** 高可信度的章节 iframe(明确指向章节或 studentcourse) */
 const CHAPTER_IFRAME_SELECTORS = [
   'iframe#frame_content-zj[src]',
-  'iframe[id^="frame_content"][src]',
-  'iframe[name^="frame_content"][src]',
+  'iframe[name="frame_content-zj"][src]',
   'iframe[src*="studentcourse"]',
-  'iframe[src*="mycourse"]',
-  'iframe[src*="knowledge"]',
+  'iframe[src*="studentchapter"]',
+  'iframe[src*="knowledge/chapter"]',
 ]
 
-/** 顶部导航里「章节」这一项, 新版本外壳页靠它决定 iframe 的去向 */
+/** 通用内容 iframe: 课程默认激活「任务/活动」时也会命中(如 #frame_content-hd), 必须按 URL 二次校验 */
+const GENERIC_IFRAME_SELECTORS = [
+  'iframe#frame_content[src]',
+  'iframe[id^="frame_content"][src]',
+  'iframe[name^="frame_content"][src]',
+  'iframe[src*="mycourse"]',
+]
+
+/** 左侧/顶部导航里「章节」这一项, 优先用显式标识, 不盲取当前激活的 curNav */
 const CHAPTER_NAV_SELECTORS = [
   'li[dataname="zj"] a[data-url]',
+  'a[data-url*="studentcourse"]',
   'a[title="章节"][data-url]',
   'li[pageheader="1"] a[data-url]',
-  'li.curNav a[data-url]',
-  'a[data-url*="studentcourse"]',
+  'li[dataname="zj"] a[href]',
+  'a[title="章节"][href]',
+  'a[href*="studentcourse"]',
 ]
+
+/** 用来触发切换到「章节」标签的菜单项 */
+const CHAPTER_TAB_SELECTORS = [
+  'li[dataname="zj"] a',
+  'a[data-url*="studentcourse"]',
+  'a[title="章节"]',
+  'li[pageheader="1"] a',
+]
+
+const NAV_TEXT_LINK_SELECTOR
+  = '.stuNavigationList li a, .nav_side li a, .navshow li a'
 
 interface RawChapterNode {
   id: string
@@ -51,67 +82,311 @@ interface RawChapterNode {
   points: string
 }
 
+export function isNonChapterPageUrl(url: string) {
+  if (!url) return true
+  if (/^(?:about:|javascript:|#)/i.test(url.trim())) return true
+  return NON_CHAPTER_URL_RE.test(url)
+}
+
+export function isLikelyChapterUrl(url: string) {
+  if (isNonChapterPageUrl(url)) return false
+  return CHAPTER_URL_RE.test(url)
+}
+
+/** 合并多处来源的课程上下文, 空串不会覆盖已有值 */
+export function mergeCourseContext(
+  ...contexts: Array<Record<string, string>>
+) {
+  const merged: Record<string, string> = {}
+  for (const ctx of contexts) {
+    for (const [key, value] of Object.entries(ctx)) {
+      if (value) merged[key] = value
+    }
+  }
+  return merged
+}
+
 /**
  * 读取课程上下文
- * 隐藏域优先(能拿到 enc 等地址栏里没有的参数), 地址栏兜底
+ * 隐藏域优先(能拿到 enc / oldenc 等地址栏里没有的参数), 地址栏兜底
  */
-export async function readCourseContext(page: Page, url: string) {
-  const fromUrl = readUrlParams(url)
-  const fromDom = await readHiddenValues(page, CONTEXT_KEYS)
+export async function readCourseContext(
+  target: Page | Frame,
+  url: string,
+  fallbackUrl = '',
+) {
+  const fromUrl = mergeUrlParams(fallbackUrl, url)
+  const fromDom = await readHiddenValues(target, CONTEXT_KEYS)
   const context: Record<string, string> = {}
   for (const key of CONTEXT_KEYS) {
-    context[key] = fromDom[key] || fromUrl[key] || ''
+    const value = fromDom[key]
+      || fromUrl[key]
+      || fromUrl[key.toLowerCase()]
+      || ''
+    if (value) context[key] = value
+  }
+  if (!context.ut && context.heardUt) {
+    context.ut = context.heardUt
   }
   return context
+}
+
+function mergeUrlParams(...urls: Array<string>) {
+  const result: Record<string, string> = {}
+  for (const url of urls) {
+    if (!url) continue
+    for (const [key, value] of Object.entries(readUrlParams(url))) {
+      if (!value) continue
+      result[key] = value
+      result[key.toLowerCase()] = value
+    }
+  }
+  return result
 }
 
 /**
  * 找到「章节列表」所在的页面地址
  *
- * 三套版式的落点:
- * 1. iframe: 新版外壳页把章节树放在 #frame_content-zj 里, 老版本是 #frame_content
- * 2. 导航: 有些版本 iframe 还没写 src, 但「章节」菜单项上挂了 data-url
- * 3. 硬拼: 只剩已知参数时, 自己拼 studentcourse 地址
+ * 落点优先级:
+ * 1. 已加载的章节 iframe(#frame_content-zj 或 src 指向 studentcourse; 自动忽略任务/讨论等非章节 iframe)
+ * 2. 在外壳页点击「章节」导航项, 让页面自带脚本生成带完整参数的 #frame_content-zj
+ * 3. 直接读取「章节」导航项的 data-url / href 并补齐课程参数(弹窗遮挡无法点击时也能工作)
+ * 4. 用已知参数拼接 /mooc2-ans/mycourse/studentcourse
+ * 5. 最后兜底: 未知但非排除名单的通用 iframe
  */
 export async function resolveChapterPageUrl(
   page: Page,
   context: Record<string, string>,
 ) {
+  const { chapterUrl, fallbackUrl } = await findChapterIframeUrl(page)
+  if (chapterUrl) {
+    LoggerManager.Instance.debug(`章节页面(iframe): ${chapterUrl}`)
+    return chapterUrl
+  }
+
+  const switchedUrl = await trySwitchChapterTab(page)
+  if (switchedUrl) {
+    LoggerManager.Instance.debug(`章节页面(切换导航): ${switchedUrl}`)
+    return switchedUrl
+  }
+
+  const navUrl = await findChapterNavUrl(page, context)
+  if (navUrl) {
+    LoggerManager.Instance.debug(`章节页面(导航): ${navUrl}`)
+    return navUrl
+  }
+
+  if (context.courseid && context.clazzid) {
+    const currentUrl = page.url()
+    const baseOrigin = currentUrl.includes('/mooc2-ans/')
+      ? getUrlOrigin(currentUrl)
+      : CHAOXING_FALLBACK_ORIGIN
+    const url = withCourseQuery(
+      `${baseOrigin}/mooc2-ans/mycourse/studentcourse`,
+      context,
+    )
+    if (url) {
+      LoggerManager.Instance.debug(`章节页面(拼接): ${url}`)
+      return url
+    }
+  }
+
+  if (fallbackUrl) {
+    LoggerManager.Instance.debug(`章节页面(iframe兜底): ${fallbackUrl}`)
+    return fallbackUrl
+  }
+
+  return ''
+}
+
+async function findChapterIframeUrl(page: Page) {
+  const origin = getUrlOrigin(page.url())
+
   for (const selector of CHAPTER_IFRAME_SELECTORS) {
+    const urls = await readAttrUrls(page.locator(selector), ['src'], origin)
+    for (const url of urls) {
+      if (!isNonChapterPageUrl(url)) {
+        return { chapterUrl: url, fallbackUrl: '' }
+      }
+    }
+  }
+
+  let fallbackUrl = ''
+  for (const selector of GENERIC_IFRAME_SELECTORS) {
+    const urls = await readAttrUrls(page.locator(selector), ['src'], origin)
+    for (const url of urls) {
+      if (isNonChapterPageUrl(url)) continue
+      if (isLikelyChapterUrl(url)) {
+        return { chapterUrl: url, fallbackUrl: '' }
+      }
+      if (!fallbackUrl) fallbackUrl = url
+    }
+  }
+
+  return { chapterUrl: '', fallbackUrl }
+}
+
+async function trySwitchChapterTab(page: Page) {
+  const origin = getUrlOrigin(page.url())
+  const candidates = await findChapterTabLocators(page, origin)
+
+  for (const tab of candidates) {
     try {
-      const iframe = page.locator(selector).first()
-      if ((await iframe.count()) === 0) continue
-      const url = toAbsoluteUrl((await iframe.getAttribute('src')) || '')
-      if (url) {
-        LoggerManager.Instance.debug(`章节页面(iframe): ${url}`)
-        return url
+      if (!(await tab.isVisible())) continue
+      await tab.click({ timeout: 1500 })
+    }
+    catch {
+      continue
+    }
+
+    const deadline = Date.now() + 2500
+    while (Date.now() < deadline) {
+      const currentUrl = page.url()
+      if (isLikelyChapterUrl(currentUrl)) return currentUrl
+
+      const { chapterUrl } = await findChapterIframeUrl(page)
+      if (chapterUrl) return chapterUrl
+
+      await page.waitForTimeout(200)
+    }
+    break
+  }
+
+  return ''
+}
+
+async function findChapterTabLocators(page: Page, origin: string) {
+  const result: Array<Locator> = []
+  const seen = new Set<string>()
+
+  const pushIfSafe = async (item: Locator) => {
+    const signature = await inspectSafeChapterNavElement(item, origin)
+    if (!signature || seen.has(signature)) return
+    seen.add(signature)
+    result.push(item)
+  }
+
+  for (const selector of CHAPTER_TAB_SELECTORS) {
+    const locator = page.locator(selector)
+    const count = await locator.count().catch(() => 0)
+    for (let i = 0; i < count; i++) {
+      await pushIfSafe(locator.nth(i))
+    }
+  }
+
+  if (result.length > 0) return result
+
+  const textNavs = page.locator(NAV_TEXT_LINK_SELECTOR)
+  const count = await textNavs.count().catch(() => 0)
+  for (let i = 0; i < count; i++) {
+    const item = textNavs.nth(i)
+    try {
+      const text = ((await item.textContent()) || '').replace(/\s+/g, '').trim()
+      if (text !== '章节') continue
+      await pushIfSafe(item)
+    }
+    catch {}
+  }
+
+  return result
+}
+
+async function inspectSafeChapterNavElement(item: Locator, origin: string) {
+  try {
+    const info = await item.evaluate((el) => {
+      const parentLi = el.closest('li')
+      return {
+        id: el.id || parentLi?.id || '',
+        dataUrl: el.getAttribute('data-url') || '',
+        href: el.getAttribute('href') || '',
+        title: el.getAttribute('title') || '',
+        text: (el.textContent || '').replace(/\s+/g, '').trim(),
+        target: el.getAttribute('target') || '',
+        openType: parentLi?.getAttribute('opentype') || '',
+      }
+    })
+    if (info.target === '_blank' || info.openType === '1') return ''
+    const raw = info.dataUrl || (isNavigableHref(info.href) ? info.href : '')
+    if (raw) {
+      const abs = toAbsoluteUrl(raw, origin)
+      if (abs && isNonChapterPageUrl(abs)) return ''
+    }
+    return `${info.id}|${info.dataUrl}|${info.href}|${info.title}|${info.text}`
+  }
+  catch {
+    return ''
+  }
+}
+
+async function findChapterNavUrl(
+  page: Page,
+  context: Record<string, string>,
+) {
+  const origin = getUrlOrigin(page.url())
+
+  for (const selector of CHAPTER_NAV_SELECTORS) {
+    const urls = await readAttrUrls(
+      page.locator(selector),
+      ['data-url', 'href'],
+      origin,
+    )
+    for (const base of urls) {
+      if (isNonChapterPageUrl(base)) continue
+      const url = withCourseQuery(base, context)
+      if (url) return url
+    }
+  }
+
+  const textNavs = page.locator(NAV_TEXT_LINK_SELECTOR)
+  const count = await textNavs.count().catch(() => 0)
+  for (let i = 0; i < count; i++) {
+    const item = textNavs.nth(i)
+    try {
+      const text = ((await item.textContent()) || '').replace(/\s+/g, '').trim()
+      if (text !== '章节') continue
+      const urls = await readAttrUrls(item, ['data-url', 'href'], origin)
+      for (const base of urls) {
+        if (isNonChapterPageUrl(base)) continue
+        const url = withCourseQuery(base, context)
+        if (url) return url
       }
     }
     catch {}
   }
 
-  for (const selector of CHAPTER_NAV_SELECTORS) {
-    try {
-      const nav = page.locator(selector).first()
-      if ((await nav.count()) === 0) continue
-      const base = toAbsoluteUrl(
-        (await nav.getAttribute('data-url')) || '',
-      )
-      if (!base) continue
-      const url = withCourseQuery(base, context)
-      LoggerManager.Instance.debug(`章节页面(导航): ${url}`)
-      return url
-    }
-    catch {}
-  }
+  return ''
+}
 
-  if (!context.courseid || !context.clazzid) return ''
-  const url = withCourseQuery(
-    'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse',
-    context,
-  )
-  LoggerManager.Instance.debug(`章节页面(拼接): ${url}`)
-  return url
+async function readAttrUrls(
+  locator: Locator,
+  attrs: Array<string>,
+  origin: string,
+) {
+  const urls: Array<string> = []
+  const count = await locator.count().catch(() => 0)
+  for (let i = 0; i < count; i++) {
+    const item = locator.nth(i)
+    for (const attr of attrs) {
+      try {
+        const raw = ((await item.getAttribute(attr)) || '').trim()
+        if (!raw) continue
+        if (attr === 'href' && !isNavigableHref(raw)) continue
+        const abs = toAbsoluteUrl(raw, origin)
+        if (abs) {
+          urls.push(abs)
+          break
+        }
+      }
+      catch {}
+    }
+  }
+  return urls
+}
+
+function isNavigableHref(href: string) {
+  const trimmed = href.trim()
+  if (!trimmed) return false
+  return !/^(?:javascript:|#)/i.test(trimmed)
 }
 
 /**
@@ -128,10 +403,17 @@ export async function collectChapterTasks(
   const frames = page.frames()
   for (const frame of frames) {
     if (frame === page.mainFrame()) continue
-    tasks = await parseChaptersInFrame(frame, context)
+    const frameUrl = frame.url()
+    if (frameUrl && isNonChapterPageUrl(frameUrl)) continue
+
+    const frameContext = mergeCourseContext(
+      context,
+      await readCourseContext(frame, frameUrl),
+    )
+    tasks = await parseChaptersInFrame(frame, frameContext)
     if (tasks.length) {
       LoggerManager.Instance.debug(
-        `章节列表来自 iframe: ${frame.url()}`,
+        `章节列表来自 iframe: ${frameUrl}`,
       )
       return tasks
     }
@@ -139,15 +421,34 @@ export async function collectChapterTasks(
   return []
 }
 
+/** 在章节页等待异步渲染完成后采集任务, 避免慢网络下固定等待不够导致漏解析 */
+export async function waitForChapterTasks(
+  page: Page,
+  context: Record<string, string>,
+  timeout = 6000,
+) {
+  const deadline = Date.now() + timeout
+  while (true) {
+    const tasks = await collectChapterTasks(page, context)
+    if (tasks.length > 0 || Date.now() >= deadline) return tasks
+    await page.waitForTimeout(300)
+  }
+}
+
 function parseChaptersInFrame(
   frame: Frame,
   context: Record<string, string>,
 ) {
   return extractChapterNodes(frame).then((nodes) => {
-    return nodes
-      .map((node) => toTask(node, context))
-      .filter((task): task is TaskItem => !!task)
-      .map((task, index) => ({ ...task, index }))
+    const seen = new Set<string>()
+    const tasks: Array<TaskItem> = []
+    for (const node of nodes) {
+      const task = toTask(node, context)
+      if (!task || seen.has(task.knowledgeid)) continue
+      seen.add(task.knowledgeid)
+      tasks.push({ ...task, index: tasks.length })
+    }
+    return tasks
   })
 }
 
@@ -216,9 +517,9 @@ function toTask(node: RawChapterNode, context: Record<string, string>) {
   searchObj.append('isMicroCourse', 'false')
   searchObj.append('editorPreview', '0')
   searchObj.append('crossId', '')
-  // 任务点(cards)要的是外壳页的 oldenc, 也就是章节 iframe 里的 stuenc;
-  // 新版外壳把两者分成了 #enc / #oldenc, 旧版只有一个, 所以按老优先回退
-  searchObj.append('enc', context.oldenc || context.enc || '')
+  // 任务点(cards)要的是外壳页的 oldenc, 也就是章节页里的 #enc;
+  // 新版外壳把两者分成了 #enc / #oldenc, 旧版只有一个, 所以按 oldenc 优先回退
+  searchObj.append('enc', context.oldenc || context.enc || context.stuenc || '')
   searchObj.append('knowledgeid', knowledgeid)
 
   const task: TaskItem = {
@@ -292,12 +593,12 @@ function withCourseQuery(
 
   const params = url.searchParams
   const values: Record<string, string> = {
-    courseid: context.courseid || params.get('courseid') || '',
-    clazzid: context.clazzid || params.get('clazzid') || '',
+    courseid: context.courseid || params.get('courseid') || params.get('courseId') || '',
+    clazzid: context.clazzid || params.get('clazzid') || params.get('clazzId') || '',
     cpi: context.cpi || params.get('cpi') || '',
-    ut: params.get('ut') || context.ut || 's',
+    ut: params.get('ut') || context.ut || context.heardUt || 's',
     t: params.get('t') || context.t || '',
-    stuenc: params.get('stuenc') || context.enc || '',
+    stuenc: params.get('stuenc') || context.stuenc || context.enc || '',
   }
 
   for (const key in values) {

@@ -1,12 +1,14 @@
 import type { Page } from 'playwright'
 import { DataManager } from '../runtime/DataManager'
 import { LoggerManager } from '../runtime/LoggerManager'
-import type { CourseItem, TaskItem } from '../types/index'
+import type { CourseItem } from '../types/index'
 import { settlePage } from '../parsers/pageContext'
 import {
   collectChapterTasks,
+  mergeCourseContext,
   readCourseContext,
   resolveChapterPageUrl,
+  waitForChapterTasks,
 } from '../parsers/chapterList'
 
 export async function enterCoursePage(
@@ -23,8 +25,10 @@ export async function enterCoursePage(
   await page.goto(entryUrl)
   await settlePage(page, 1200)
 
-  // 课程外壳页里既有 courseid/clazzid/cpi, 也有新旧版才有的 enc
-  let context = await readCourseContext(page, entryUrl)
+  const shellUrl = page.url()
+  // 课程外壳页里既有 courseid/clazzid/cpi, 也有新旧版才有的 enc / oldenc;
+  // stucoursemiddle 重定向后会带上新的地址栏参数, 同时保留 entryUrl 作为兜底
+  let context = await readCourseContext(page, shellUrl, entryUrl)
 
   // 新版外壳页有时把章节树直接渲染在当前文档, 有时在 iframe 里
   let tasks = await collectChapterTasks(page, context)
@@ -32,16 +36,22 @@ export async function enterCoursePage(
   if (tasks.length === 0) {
     const chapterUrl = await resolveChapterPageUrl(page, context)
     if (chapterUrl) {
-      LoggerManager.Instance.info(`正在进入网页: ${chapterUrl}`)
-      await page.goto(chapterUrl)
-      await settlePage(page, 1500)
-
-      // 章节页可能带来更完整的上下文(比如 enc 在外壳页里是空值)
-      context = {
-        ...context,
-        ...(await readCourseContext(page, chapterUrl)),
+      if (chapterUrl !== page.url()) {
+        LoggerManager.Instance.info(`正在进入网页: ${chapterUrl}`)
+        const referer = /^https?:\/\//i.test(shellUrl) ? shellUrl : undefined
+        await page.goto(chapterUrl, referer ? { referer } : undefined)
+        await settlePage(page, 1200)
       }
-      tasks = await collectChapterTasks(page, context)
+      else {
+        await settlePage(page, 1000)
+      }
+
+      // 章节页可能带来更完整的上下文(比如 enc 在外壳页里是空值), 空值不会覆盖已有字段(如 oldenc)
+      context = mergeCourseContext(
+        context,
+        await readCourseContext(page, page.url() || chapterUrl),
+      )
+      tasks = await waitForChapterTasks(page, context, 6000)
     }
   }
 

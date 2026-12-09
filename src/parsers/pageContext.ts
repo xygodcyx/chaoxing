@@ -1,7 +1,22 @@
-import type { Locator, Page } from 'playwright'
+import type { Frame, Locator, Page } from 'playwright'
 
 /** 新版/旧版课程页分布在多个域名下, 统一按 mooc2-ans 还原相对路径 */
 export const CHAOXING_FALLBACK_ORIGIN = 'https://mooc2-ans.chaoxing.com'
+
+/** 提取当前页面的 origin, 非 http(s) 地址时回退到默认域名 */
+export function getUrlOrigin(
+  url: string,
+  fallback = CHAOXING_FALLBACK_ORIGIN,
+) {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin
+    }
+  }
+  catch {}
+  return fallback
+}
 
 /**
  * 把相对路径 / 协议相对路径还原成可访问的绝对地址, 认不出来时返回空串
@@ -30,28 +45,33 @@ export function readUrlParams(url: string) {
 }
 
 /**
- * 读取页面里的隐藏域
+ * 读取页面(或子 frame)里的隐藏域
  * 新版本课程页里 #courseid / #v 这类隐藏域会同时存在两份,
  * 所以不能直接用 locator.inputValue() (strict mode 会直接抛错), 这里取第一个非空值
  */
 export async function readHiddenValues(
-  page: Page,
+  target: Page | Frame,
   keys: Array<string>,
 ) {
-  return await page.evaluate((names: Array<string>) => {
-    const result: Record<string, string> = {}
-    const inputs = Array.from(document.querySelectorAll('input'))
-    for (const name of names) {
-      for (const input of inputs) {
-        if (input.id !== name && input.name !== name) continue
-        const value = String((input as HTMLInputElement).value || '')
-        if (!value) continue
-        result[name] = value
-        break
+  try {
+    return await target.evaluate((names: Array<string>) => {
+      const result: Record<string, string> = {}
+      const inputs = Array.from(document.querySelectorAll('input'))
+      for (const name of names) {
+        for (const input of inputs) {
+          if (input.id !== name && input.name !== name) continue
+          const value = String((input as HTMLInputElement).value || '')
+          if (!value) continue
+          result[name] = value
+          break
+        }
       }
-    }
-    return result
-  }, keys)
+      return result
+    }, keys)
+  }
+  catch {
+    return {}
+  }
 }
 
 /**
