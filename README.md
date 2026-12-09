@@ -1,126 +1,101 @@
-# Chaoxing - 超星静默自动刷课答题
+# chaoxing
 
-[![Author](https://img.shields.io/badge/author-xygodcyx-orange)](https://github.com/xygodcyx)
-[![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc-sa/4.0/)
-[![NPM Version](https://img.shields.io/npm/v/chaoxing)](https://www.npmjs.com/package/chaoxing)
-[![Build Tool: tsup](https://img.shields.io/badge/build-tsup-yellow)](https://tsup.egoist.dev/)
+基于 Playwright 的超星（学习通）命令行自动刷课与章节测验工具，支持多账号隔离存储、字体混淆解密（基于 [chaoxing_solution_of_font_confusion](https://github.com/TellMeYourWish/chaoxing_solution_of_font_confusion)）与 DeepSeek 自动答题。
 
-> **🛡️ 隐私与效率并重**：本项目专为超星（学习通）平台设计，通过 Playwright 自动化技术实现静默刷课与智能答题。采用高度脱敏的存储机制，确保你的账号隐私万无一失。
+登录命令同时支持超星与智慧树（知到），目前仅超星实现了自动刷课流程。
 
----
+## 安装
 
-## ✨ 核心特性
-
-* **🔐 极致隐私保护 (Privacy First)**：
-  * **目录脱敏**：用户数据存储在 `~/.chaoxing/[MD5_Hash]/`，物理隔离且无法反推手机号。
-  * **全掩码交互**：手机号、密码、验证码输入均采用 `Password` 掩码模式，防窥视。
-  * **日志脱敏**：控制台与本地日志自动屏蔽敏感字段（如手机号中间四位）。
-* **⚡ 字体解密引擎**：基于 [chaoxing_solution_of_font_confusion](https://github.com/TellMeYourWish/chaoxing_solution_of_font_confusion)，感谢开源支持。
-* **🤖 AI 智能决策**：原生集成 **DeepSeek-V3** 模型，支持单选、多选、判断题的高精准度逻辑推理与自动填充。
-* **多用户沙盒架构**：支持无限账号并发或切换，每个账号拥有独立的 `Cookie`、`Cache` 和 `Private Env` 配置文件。
-* **🌐 多版本页面适配**：课程列表页与章节页在不同超星版本下结构差异很大（个人空间 `spaceVersion`、`visit/interaction`、新版 `#frame_content-zj` 外壳等），解析层按「多策略 + DOM 通用扫描」逐步回退，不依赖某一版的类名。
-
----
-
-## 📦 安装指南
-
-### 环境要求
-
-* **Node.js**: v18.0.0 或更高版本。
-* **操作系统**: Windows, macOS, Linux (需安装 Playwright 依赖库)。
-
-### 安装命令
+环境要求：Node.js >= 18。
 
 ```bash
-# 全局安装
 npm install -g chaoxing
-
-# 安装浏览器驱动 (Playwright)
 npx playwright install chromium
 ```
 
----
-
-## ⚙️ 配置系统详解
-
-程序采用五级优先级加载策略，确保配置的灵活性与安全性：
-
-### 1. 优先级顺序（从高到低）
-
-1. **CLI 命令行参数** (如 `-p`, `-c`, `-o`)
-2. **Local Cache** (位于 `~/.chaoxing/[hash]/cache/`，记录上次刷课进度)
-3. **项目局部 .env** (执行命令所在目录下的 `.env`)
-4. **Private .env [⭐ 强烈推荐]**
-   * 路径：`~/.chaoxing/[hash]/.env`
-   * 用途：为特定账号设置专属的 `DEEPSEEK_API_KEY`。
-5. **Global .env**
-   * 路径：`~/.chaoxing/.env`
-   * 用途：设置通用的配置项。
-
-### 2. .env 配置文件模板
-
-```env
-# 基础登录信息
-PHONE=13800000000
-PASSWORD=your_password
-
-# AI 答题配置
-DEEPSEEK_API_KEY=sk-xxxxxx
-
-# 任务过滤
-COURSE=国学智慧
-TASK=第一章
-```
-
----
-
-## 🛠 命令行交互 (CLI) 全手册
-
-### 1. run 执行任务
-
-这是最常用的命令，用于启动自动化流程。
+本地源码运行：
 
 ```bash
-# 基本启动（若无缓存则提示输入）
-chaoxing run
+pnpm install
+npx playwright install chromium
+pnpm build
+```
 
-# 指定课程并开启可视化调试
+## 快速开始
+
+```bash
+# 1. 登录（默认密码登录；-q 扫码，-v 短信验证码需配合 -s）
+chaoxing login -q
+
+# 2. 查看已登录账号及序号/hash
+chaoxing ls
+
+# 3. 执行刷课（-i 1 表示最近登录的账号）
+chaoxing run -i 1
+```
+
+## 配置
+
+支持通过 `.env` 配置默认值，加载优先级从高到低为：
+
+1. 命令行参数
+2. 账号本地缓存（`~/.chaoxing/<hash>/cache/`，记录上次刷课的课程与章节）
+3. 账号私有配置：`~/.chaoxing/<hash>/.env`
+4. 当前目录 `.env`
+5. 全局配置：`~/.chaoxing/.env`
+
+配置模板：
+
+```env
+PHONE=13800000000
+PASSWORD=your_password
+PLATFORM=chaoxing          # chaoxing(默认) / zhihuishu
+DEEPSEEK_API_KEY=sk-xxxxxx # 留空则跳过章节测验
+COURSE=国学智慧
+TASK=第一章
+COURSE_BTN_INDEX=2         # 旧版入口兜底用，通常无需设置
+```
+
+说明：账号会话、缓存与日志按 MD5 哈希隔离保存在 `~/.chaoxing/<hash>/`，控制台与日志默认对手机号做脱敏处理。
+
+## 命令
+
+### `run` 执行刷课
+
+```bash
+chaoxing run -i 1
 chaoxing run -c "电影艺术" -s
-
-# 只刷课不答题
 chaoxing run -o
 ```
 
-| 参数 | 缩写 | 类型 | 描述 |
-| :--- | :--- | :--- | :--- |
-| `--phone` | `-p` | `string` | 指定手机号（支持加密输入） |
-| `--course` | `-c` | `string` | 课程名 |
-| `--task` | `-t` | `string` | 指定章节开始位置 |
-| `--show` | `-s` | `boolean` | 显示浏览器界面（用于手动处理验证码） |
-| `--onlyVideo` | `-o` | `boolean` | 只刷视频不答题 |
-| `--force` | `-s` | `boolean` | 强制视频从开头开始刷（当进度没有同步的时候使用） |
+| 参数 | 缩写 | 说明 |
+| :--- | :--- | :--- |
+| `--phone <string>` | `-p` | 手机号，或 `chaoxing ls` 中的 hash |
+| `--index <string>` | `-i` | 按 `chaoxing ls` 序号选账号，`1` 为最近登录 |
+| `--platform <string>` | `-l` | 平台，默认 `chaoxing`（`zhihuishu` 暂未支持刷课） |
+| `--course <string>` | `-c` | 指定课程名，留空从第一门开始 |
+| `--task <string>` | `-t` | 指定起始章节名，留空从第一章开始 |
+| `--btnIndex <string>` | | 旧版课程页导航栏章节位置（从 1 开始，默认 2） |
+| `--show` | `-s` | 显示浏览器窗口，用于手动处理验证码或排查页面 |
+| `--onlyVideo` | `-o` | 只刷视频不答题 |
+| `--force` | `-f` | 强制从视频开头重新播放 |
 
-### 2. 管理命令
+### 账号与调试命令
 
-* **`login`**：手动触发登录流程，更新指定用户的持久化 Cookie, 支持 `-q`二维码登录、`-v`手机验证码登录(需要配合`-s`命令), 或默认的密码登录。
-* **`clear`**：清除特定账号 (`-p`) 或所有账号 (`-a`) 的缓存与进度。
-* **`where`**：输出用户哈希目录路径 (`-p`) 或全局运行目录 (`-g`)。
-* **`reselect`**：当课程列表更新或需要重新爬取课程 ID 时使用。
+- **`login`**：登录并保存持久化会话。支持 `-p <手机号|hash>`、`-i <序号>`、`-w <密码>`、`-l <chaoxing|zhihuishu>`、`-q`（终端直接绘制二维码并保存 PNG 到 `~/.chaoxing/<hash>/`）、`-v`（验证码，需配合 `-s`）、`-s`。超星与智慧树会话分别保存为 `auth/user.json` 与 `auth/zhihuishu.json`。
+- **`debug`**：以独立进程启动可视化浏览器并交还给用户（程序退出后窗口不关闭）。已有有效凭证时直接打开平台首页，失效时可加 `-q` / `-w` 重新登录；支持同时传多个 `-p`（逗号分隔或重复传参）并与 `-i` 混用，启动后输出 CDP 调试端口与用户目录。
+- **`ls`**：列出已登录账号的序号、hash、平台、备注、账号与最近登录时间。
+- **`alias`**：设置、查看或清除账号备注，例如 `chaoxing alias -i 1 大号`、`chaoxing alias -i 1`、`chaoxing alias -i 1 --clear`。
+- **`reselect`**：重新拉取并选择待刷课程（`-p <手机号>`）。
+- **`clear`**：清除指定账号（`-p` / `-i`）或全部账号（`-a`）的缓存与进度。
+- **`where`**：打印指定账号目录（`-p` / `-i`）或全局数据目录（`-g`）。
 
----
+## 排查与开发
 
-## ⚠️ 避坑与进阶指南
+- **滑块或验证码**：加 `-s` 运行，或先用 `chaoxing debug` 打开窗口手动完成验证。
+- **Linux 无头环境**：运行 `run` 时不要加 `-s`，并确保已安装 Playwright 系统依赖。
+- **页面解析失败**：日志会输出命中的策略（如 `课程列表页面:`、`章节页面(iframe|切换导航|导航|拼接):`）。解析逻辑集中在 `src/parsers/`（`pageContext.ts`、`courseList.ts`、`chapterList.ts`），遇到新版 DOM 变化时可直接补充对应选择器；平台登录适配位于 `src/platforms/`。
 
-1. **滑块验证码**：若程序卡住，请带上 `-s` 参数启动，在浏览器窗口中手动完成验证。
-2. **AI Key 缺失**：若未配置 Key，程序将自动跳过章节测验。建议配置在 `Private Env` 中。
-3. **Linux 服务器**：在 Headless 模式下运行，请确保已安装依赖且不带 `-s` 参数。
-4. **页面没被识别**：课程/章节解析全程会把命中的策略写进日志（`课程列表页面:` / `章节页面(iframe|导航|拼接):` / `在第 N 个 frame 中扫描到 X 个课程链接`）。如果某个版本解析不到，先用 `-s` 打开窗口，按 `src/parsers/` 里的选择器清单对照页面补一条即可，不需要改主流程。
-5. **解析层分工**：`src/parsers/pageContext.ts`（URL/隐藏域/frame 兜底）、`courseList.ts`（课程列表）、`chapterList.ts`（章节任务）。主流程仍是「先取课程 → 再逐课执行」，只是把「怎么取」拆成了可替换的多策略。
+## 许可协议
 
----
-
-## 📄 许可协议
-
-本项目采用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 协议发布。
-
-**Copyright (c) 2026 xygodcyx. All rights reserved.**
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
